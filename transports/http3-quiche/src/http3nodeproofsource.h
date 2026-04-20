@@ -15,6 +15,7 @@
 
 #include <napi.h>
 
+#include "absl/strings/string_view.h"
 #include "quiche/quic/core/crypto/certificate_view.h"
 #include "quiche/quic/core/crypto/proof_source.h"
 #include "quiche/quic/core/crypto/proof_source_x509.h"
@@ -35,7 +36,7 @@ namespace quic
   // Forward declaration for the handle.
   class Http3NodeProofSource;
 
-  // Per-connection handle returned by Http3NodeProofSource::GetHandle().
+  // Per-connection handle from Http3NodeProofSource::CreateProofSourceHandle().
   // Implements SelectCertificate (possibly async via Promise) and ComputeSignature.
   // NOTE: The exact virtual method signatures of ProofSourceHandle and
   //       ProofSourceHandleCallback are tied to the quiche version used; verify
@@ -43,7 +44,8 @@ namespace quic
   class Http3NodeProofSourceHandle : public ProofSourceHandle
   {
   public:
-    explicit Http3NodeProofSourceHandle(Http3NodeProofSource *proof_source);
+    Http3NodeProofSourceHandle(ProofSourceHandleCallback *callback,
+                               Http3NodeProofSource *proof_source);
     ~Http3NodeProofSourceHandle() override;
 
     void CloseHandle() override;
@@ -56,11 +58,13 @@ namespace quic
         const QuicConnectionId &original_connection_id,
         absl::string_view ssl_capabilities,
         const std::string &hostname,
-        absl::string_view client_hello_message,
-        const std::optional<std::string> &alps,
+        const SSL_CLIENT_HELLO &client_hello,
+        const std::string &alpn,
+        std::optional<std::string> alps,
         const std::vector<uint8_t> &quic_transport_params,
         const std::optional<std::vector<uint8_t>> &early_data_context,
-        const QuicSSLConfig &ssl_config) override;
+        const QuicSSLConfig &ssl_config,
+        bool disable_alps_explicit_codepoint) override;
 
     // Signs using the cached private key selected during SelectCertificate.
     QuicAsyncStatus ComputeSignature(
@@ -77,10 +81,16 @@ namespace quic
         bool ok,
         const quiche::QuicheReferenceCountedPointer<ProofSource::Chain> &chain,
         const CertificatePrivateKey *key,
-        bool is_sync);
+        bool is_sync,
+        bool cert_matched_sni);
     void DeliverSelectFailure(bool is_sync);
 
+  protected:
+    ProofSourceHandleCallback *callback() override;
+
   private:
+    // Set to nullptr in CloseHandle(); matches quiche DefaultProofSourceHandle.
+    ProofSourceHandleCallback *callback_;
     // Non-owning pointer to the parent ProofSource.  Cleared in CloseHandle().
     Http3NodeProofSource *proof_source_;
 
@@ -105,7 +115,8 @@ namespace quic
   // behaviour is byte-identical to using ProofSourceX509 directly.
   //
   // Cache: SniCacheEntry values are stored in an LRU map keyed by server name.
-  // The default (fallback) cert/key is stored under the empty string "".
+  // The default (fallback) cert/key is stored under an internal non-SNI key so
+  // empty ClientHello SNI still runs SNICallback (see DefaultCertCacheKey in .cc).
   //
   // Thread safety: all methods are called on the Node.js main thread.
   class Http3NodeProofSource : public ProofSource
@@ -116,8 +127,8 @@ namespace quic
     // Creates an Http3NodeProofSource.
     // |fallback| is the ProofSourceX509 used when the callback returns
     // null/undefined or when there is no callback.
-    // |default_chain| and |default_key| are the default cert+key, stored in the
-    // cache under "" so that ComputeSignature can always find a key.
+    // |default_chain| and |default_key| are the default cert+key, stored under
+    // an internal cache key so ComputeSignature can always find a key.
     // |sni_callback| is the JS callback (may be empty / undefined).
     // |cache_max| is the maximum number of SNI entries to cache.
     Http3NodeProofSource(
@@ -129,9 +140,8 @@ namespace quic
 
     ~Http3NodeProofSource() override;
 
-    // Returns a new per-connection handle.  The TLS handshaker calls
-    // SelectCertificate / ComputeSignature on this handle.
-    std::unique_ptr<ProofSourceHandle> GetHandle() override;
+    std::unique_ptr<ProofSourceHandle> CreateProofSourceHandle(
+        ProofSourceHandleCallback *callback) override;
 
     // --- ProofSource interface (GQUIC / fallback path) ---
 
@@ -150,15 +160,20 @@ namespace quic
         const std::string &hostname,
         bool *cert_matched_sni) override;
 
-    void ComputeTlsExporterHash(
+    void ComputeTlsSignature(
+        const QuicSocketAddress &server_address,
+        const QuicSocketAddress &client_address,
         const std::string &hostname,
-        const std::string &server_config_sig,
-        std::unique_ptr<Callback> callback) override;
+        uint16_t signature_algorithm,
+        absl::string_view in,
+        std::unique_ptr<SignatureCallback> callback) override;
 
-    TicketCryptographer *GetTicketCryptographer() override;
+    QuicSignatureAlgorithmVector SupportedTlsSignatureAlgorithms() const override;
+
+    ProofSource::TicketCrypter *GetTicketCrypter() override;
 
     // Clears one (if |hostname| is non-empty) or all SNI cache entries.
-    // The default cert (keyed by "") is never evicted here.
+    // The default cert (internal key) is never evicted here.
     void ClearSniCache(const std::string &hostname);
 
   private:
