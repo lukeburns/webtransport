@@ -9,6 +9,7 @@
 
 #include "absl/cleanup/cleanup.h"
 #include "src/http3server.h"
+#include "src/http3nodeproofsource.h"
 #include "src/http3dispatcher.h"
 #include "src/http3wtsessionvisitor.h"
 #include "quiche/quic/core/quic_default_packet_writer.h"
@@ -234,7 +235,51 @@ namespace quic
         }
       }
 
-      server_ = std::make_unique<Http3Server>(this, std::move(proofsource), secret.c_str(), sconfig);
+      // Check for SNICallback option.
+      std::unique_ptr<ProofSource> final_proof_source;
+      if (lobj.Has("SNICallback") && !lobj.Get("SNICallback").IsEmpty() &&
+          lobj.Get("SNICallback").IsFunction())
+      {
+        Napi::Function sni_cb = lobj.Get("SNICallback").As<Napi::Function>();
+
+        size_t cache_max = 1024;
+        if (lobj.Has("sniCacheMax") && !lobj.Get("sniCacheMax").IsEmpty())
+        {
+          cache_max = static_cast<size_t>(
+              lobj.Get("sniCacheMax").As<Napi::Number>().Int32Value());
+          if (cache_max < 1) cache_max = 1;
+        }
+
+        // Re-parse the default cert+key to store a separate copy in the SNI
+        // proof source's cache (the proofsource above already took ownership).
+        std::stringstream default_certstream(cert[0], std::ios_base::in);
+        quiche::QuicheReferenceCountedPointer<ProofSource::Chain> default_chain(
+            new ProofSource::Chain(CertificateView::LoadPemFromStream(&default_certstream)));
+
+        std::stringstream default_keystream(privkey[0], std::ios_base::in);
+        auto default_key = CertificatePrivateKey::LoadPemFromStream(&default_keystream);
+        if (default_key == nullptr)
+        {
+          Napi::Error::New(Env(), "Re-parsing default privKey for SNI proof source failed").ThrowAsJavaScriptException();
+          return;
+        }
+
+        auto node_ps = std::make_unique<Http3NodeProofSource>(
+            std::move(proofsource),
+            default_chain,
+            std::make_unique<CertificatePrivateKey>(std::move(*default_key)),
+            sni_cb,
+            cache_max);
+        sni_proof_source_ = node_ps.get();
+        final_proof_source = std::move(node_ps);
+      }
+      else
+      {
+        // No SNI callback: use the plain ProofSourceX509 directly.
+        final_proof_source = std::move(proofsource);
+      }
+
+      server_ = std::make_unique<Http3Server>(this, std::move(final_proof_source), secret.c_str(), sconfig);
 
       return;
     }
@@ -253,6 +298,20 @@ namespace quic
   {
     server_->Destroy();
     server_.reset();
+  }
+
+  void Http3ServerJS::clearSniCache(const Napi::CallbackInfo &info)
+  {
+    if (sni_proof_source_ == nullptr)
+    {
+      return; // No SNI callback was configured; nothing to do.
+    }
+    std::string hostname;
+    if (!info[0].IsUndefined() && !info[0].IsNull())
+    {
+      hostname = info[0].ToString().Utf8Value();
+    }
+    sni_proof_source_->ClearSniCache(hostname);
   }
 
   Napi::Value Http3ServerJS::recvPaket(const Napi::CallbackInfo &info)

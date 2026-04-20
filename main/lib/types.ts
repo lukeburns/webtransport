@@ -324,6 +324,22 @@ export interface HttpServerInit extends HttpWebTransportInit {
   reliability?: WebTransportServerReliability
   defaultDatagramsReadableMode: DatagramsReadableMode
   quicheNodeSocketOptions?: SocketOptions // options only for quiche and node
+  /**
+   * Optional per-handshake certificate selection callback.
+   * Called with the client's SNI server name; return `{ cert, privKey }` for
+   * that hostname, or `null`/`undefined` to fall back to the default certificate.
+   * May return a Promise to support async certificate loading.
+   */
+  SNICallback?: (serverName: string) =>
+    | { cert: string | Buffer; privKey: string | Buffer }
+    | null
+    | undefined
+    | Promise<{ cert: string | Buffer; privKey: string | Buffer } | null | undefined>
+  /**
+   * Maximum number of SNI certificate entries to hold in the LRU cache.
+   * Defaults to 1024.
+   */
+  sniCacheMax?: number
 }
 
 // see HttpClientJS C++ type

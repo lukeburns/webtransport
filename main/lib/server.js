@@ -393,6 +393,22 @@ export class Http3Server extends HttpServer {
   constructor(args) {
     super({ ...args, reliability: 'unreliableOnly' })
   }
+
+  /**
+   * Clears the SNI certificate cache.
+   * If `serverName` is provided, only that hostname's entry is evicted.
+   * Otherwise all cached SNI entries are removed and the next handshake for
+   * each hostname will invoke the `SNICallback` again.
+   *
+   * No-op when the server was created without an `SNICallback`.
+   *
+   * @param {string} [serverName]
+   */
+  clearSniCache(serverName) {
+    if (this.transportInt && this.transportInt.clearSniCache) {
+      this.transportInt.clearSniCache(serverName)
+    }
+  }
 }
 
 export class Http2Server extends HttpServer {
