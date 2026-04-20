@@ -11,6 +11,17 @@
 namespace quic
 {
 
+  // Converts a Napi::Value (Buffer or string) to a std::string containing PEM.
+  static std::string NapiValueToPemString(Napi::Value val)
+  {
+    if (val.IsBuffer())
+    {
+      auto buf = val.As<Napi::Buffer<char>>();
+      return std::string(buf.Data(), buf.ByteLength());
+    }
+    return val.ToString().Utf8Value();
+  }
+
   // ---------------------------------------------------------------------------
   // Http3NodeProofSource — helpers
   // ---------------------------------------------------------------------------
@@ -365,23 +376,10 @@ namespace quic
 
               Napi::Object obj = val.As<Napi::Object>();
 
-              std::string cert_pem, key_pem;
-              Napi::Value certVal = obj.Get("cert");
-              Napi::Value keyVal = obj.Get("privKey");
-
-              if (certVal.IsBuffer())
-                cert_pem = std::string(
-                    certVal.As<Napi::Buffer<char>>().Data(),
-                    certVal.As<Napi::Buffer<char>>().ByteLength());
-              else
-                cert_pem = certVal.ToString().Utf8Value();
-
-              if (keyVal.IsBuffer())
-                key_pem = std::string(
-                    keyVal.As<Napi::Buffer<char>>().Data(),
-                    keyVal.As<Napi::Buffer<char>>().ByteLength());
-              else
-                key_pem = keyVal.ToString().Utf8Value();
+              std::string cert_pem =
+                  NapiValueToPemString(obj.Get("cert"));
+              std::string key_pem =
+                  NapiValueToPemString(obj.Get("privKey"));
 
               auto entry_opt =
                   Http3NodeProofSource::ParsePem(cert_pem, key_pem);
@@ -420,22 +418,9 @@ namespace quic
     }
 
     Napi::Object obj = result.As<Napi::Object>();
-    std::string cert_pem, key_pem;
 
-    Napi::Value certVal = obj.Get("cert");
-    Napi::Value keyVal = obj.Get("privKey");
-
-    if (certVal.IsBuffer())
-      cert_pem = std::string(certVal.As<Napi::Buffer<char>>().Data(),
-                             certVal.As<Napi::Buffer<char>>().ByteLength());
-    else
-      cert_pem = certVal.ToString().Utf8Value();
-
-    if (keyVal.IsBuffer())
-      key_pem = std::string(keyVal.As<Napi::Buffer<char>>().Data(),
-                            keyVal.As<Napi::Buffer<char>>().ByteLength());
-    else
-      key_pem = keyVal.ToString().Utf8Value();
+    std::string cert_pem = NapiValueToPemString(obj.Get("cert"));
+    std::string key_pem  = NapiValueToPemString(obj.Get("privKey"));
 
     auto entry_opt = Http3NodeProofSource::ParsePem(cert_pem, key_pem);
     if (!entry_opt.has_value())
